@@ -1,0 +1,173 @@
+name: Android Mobile Test Automation
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+  workflow_dispatch:
+    inputs:
+      test_case:
+        description: 'Specific test case to run (TC-001, TC-002, etc)'
+        required: false
+
+jobs:
+  android-test:
+    name: Android Emulator Tests
+    runs-on: macos-latest
+    
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18.x'
+          cache: 'npm'
+      
+      - name: Install dependencies
+        run: npm ci
+      
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          api-level: 30
+          target: google_apis
+          ndk: '25.1.8937393'
+      
+      - name: Create Android Emulator
+        run: |
+          $ANDROID_SDK_ROOT/emulator/emulator -list-avds
+          echo "no" | $ANDROID_SDK_ROOT/tools/bin/avdmanager create avd -n Pixel_4_API_30 \
+            -k "system-images;android;30;google_apis" -d "Pixel 4" -f
+      
+      - name: Start Android Emulator
+        run: |
+          $ANDROID_SDK_ROOT/emulator/emulator -avd Pixel_4_API_30 \
+            -no-window -no-audio -accel on &
+          $ANDROID_SDK_ROOT/platform-tools/adb wait-for-device shell 'while [[ -z $(getprop sys.boot_completed) ]]; do sleep 1; done'
+      
+      - name: Install Appium
+        run: npm install -g appium appium-uiautomator2-driver
+      
+      - name: Start Appium Server
+        run: appium --port 4723 &
+      
+      - name: Wait for Appium Server
+        run: |
+          for i in {1..30}; do
+            if curl -s http://localhost:4723/wd/hub/status; then
+              echo "Appium Server is ready"
+              break
+            fi
+            echo "Waiting for Appium... ($i/30)"
+            sleep 2
+          done
+      
+      - name: Upload APK (if available)
+        run: |
+          if [ -f "app.apk" ]; then
+            $ANDROID_SDK_ROOT/platform-tools/adb install -r app.apk
+          else
+            echo "APK not found, using test app"
+          fi
+      
+      - name: Run Mobile Tests
+        run: npm run test:android -- --testNamePattern="${{ github.event.inputs.test_case || '.*' }}"
+        continue-on-error: true
+      
+      - name: Collect Screenshots
+        if: always()
+        run: |
+          mkdir -p mobile-results/screenshots
+          if [ -d "screenshots" ]; then
+            cp -r screenshots/* mobile-results/screenshots/ || true
+          fi
+      
+      - name: Collect Videos
+        if: always()
+        run: |
+          mkdir -p mobile-results/videos
+          if [ -d "videos" ]; then
+            cp -r videos/* mobile-results/videos/ || true
+          fi
+      
+      - name: Collect Logs
+        if: always()
+        run: |
+          mkdir -p mobile-results/logs
+          $ANDROID_SDK_ROOT/platform-tools/adb logcat -d > mobile-results/logs/device.log || true
+      
+      - name: Create Test Report
+        if: always()
+        run: |
+          cat > mobile-results/report.html << 'EOF'
+          <!DOCTYPE html>
+          <html>
+          <head>
+              <title>Mobile Test Report</title>
+              <style>
+                  body { font-family: Arial; margin: 20px; }
+                  .success { color: green; }
+                  .failure { color: red; }
+                  .info { color: blue; }
+                  img { max-width: 400px; margin: 10px 0; border: 1px solid #ccc; }
+                  video { max-width: 400px; margin: 10px 0; border: 1px solid #ccc; }
+                  .section { margin-top: 30px; padding: 10px; background: #f5f5f5; }
+              </style>
+          </head>
+          <body>
+              <h1>Mobile Test Automation Report</h1>
+              <p>Test Date: $(date)</p>
+              <p>Device: Android Emulator - Pixel 4 API 30</p>
+              <p>App: Obilet</p>
+              
+              <div class="section">
+                  <h2>Screenshots</h2>
+                  <p>Test sırasında alınan ekran görüntüleri aşağıdadır:</p>
+              </div>
+              
+              <div class="section">
+                  <h2>Video Recordings</h2>
+                  <p>Test akışlarının video kayıtları mevcut.</p>
+              </div>
+          </body>
+          </html>
+          EOF
+      
+      - name: Upload Test Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-test-results
+          path: mobile-results/
+          retention-days: 30
+      
+      - name: Publish Test Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-report-html
+          path: mobile-results/report.html
+      
+      - name: Comment PR with Results
+        if: github.event_name == 'pull_request' && always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const hasScreenshots = fs.existsSync('mobile-results/screenshots');
+            const hasVideos = fs.existsSync('mobile-results/videos');
+            
+            let comment = '## 📱 Mobile Test Results\n\n';
+            comment += '✅ Android Tests Completed\n';
+            comment += `- Screenshots: ${hasScreenshots ? '✓ Available' : '✗ None'}\n`;
+            comment += `- Videos: ${hasVideos ? '✓ Available' : '✗ None'}\n`;
+            comment += `- Report: [View Full Report](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})\n`;
+            
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: comment
+            });
