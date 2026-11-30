@@ -9,9 +9,16 @@
     "test:mobile": "jest tests/mobile/testCases/",
     "test:all": "npm run test:ui && npm run test:api",
     "test:android": "jest tests/mobile/ --verbose",
+    "test:android:watch": "jest tests/mobile/ --watch",
     "test:debug": "playwright test --debug",
     "appium:start": "appium --port 4723",
     "emulator:start": "emulator -avd Pixel_4_API_30",
+    "emulator:list": "emulator -list-avds",
+    "monitor": "node monitor-tests.js",
+    "monitor:tc001": "node monitor-tests.js TC-001",
+    "monitor:tc002": "node monitor-tests.js TC-002",
+    "monitor:tc003": "node monitor-tests.js TC-003",
+    "setup:local": "bash setup-local-tests.sh",
     "report": "playwright show-report"
   },
   "devDependencies": {
